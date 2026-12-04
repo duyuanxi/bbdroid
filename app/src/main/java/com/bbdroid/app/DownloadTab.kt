@@ -173,49 +173,46 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
             DownloadSession.clearTasks()
             DownloadSession.upsertTask(DownloadTask(key = "single", title = d.info.title, quality = video.dfn, progress = 0f, status = "下载中"))
             var okMsg: String? = null
-            withContext(Dispatchers.IO) {
-                try {
-                    val tracker = SpeedTracker()
-                    val merged = Downloader.downloadAndMerge(
-                        video, audio, context.cacheDir,
-                        onProgress = { p -> downloadStatus = p },
-                        onBytes = { dl, total ->
-                            if (total > 0) {
-                                progressPct = dl.toFloat() / total.toFloat()
-                                DownloadSession.updateTask("single", progress = dl.toFloat() / total.toFloat(), status = "下载中")
-                                val now = System.currentTimeMillis()
-                                val speed = tracker.update(now, dl)
-                                if (speed > 0) {
-                                    val remain = (total - dl) / speed
-                                    progressInfo = (progressPct * 100).toInt().toString() + "% · " + fmtSpeed(speed) + " · 剩余 " + fmtEta(remain)
-                                }
-                            } else {
-                                progressPct = -1f; progressInfo = ""
-                                DownloadSession.updateTask("single", progress = -1f, status = "合并中")
+            try {
+                val tracker = SpeedTracker()
+                val merged = Downloader.downloadAndMerge(
+                    video, audio, context.cacheDir,
+                    onProgress = { p -> downloadStatus = p },
+                    onBytes = { dl, total ->
+                        if (total > 0) {
+                            progressPct = dl.toFloat() / total.toFloat()
+                            DownloadSession.updateTask("single", progress = dl.toFloat() / total.toFloat(), status = "下载中")
+                            val now = System.currentTimeMillis()
+                            val speed = tracker.update(now, dl)
+                            if (speed > 0) {
+                                val remain = (total - dl) / speed
+                                progressInfo = (progressPct * 100).toInt().toString() + "% · " + fmtSpeed(speed) + " · 剩余 " + fmtEta(remain)
                             }
+                        } else {
+                            progressPct = -1f; progressInfo = ""
+                            DownloadSession.updateTask("single", progress = -1f, status = "合并中")
                         }
-                    )
-                    downloadStatus = "保存到 BBDroid/视频"
-                    DownloadSession.updateTask("single", status = "保存中")
-                    val name = sanitizeFilename(d.info.title) + ".mp4"
-                    val stored = Storage.saveVideo(context, merged, name)
-                    val savedTo = stored.display
-                    val size = merged.length()
-                    openUri = stored.uri; openName = name
-                    merged.delete()
-                    History.add(context, History.Item(
-                        title = d.info.title, cover = d.info.pic, quality = video.dfn,
-                        size = size, path = savedTo, time = System.currentTimeMillis(),
-                        uri = stored.uri?.toString() ?: "", bvid = d.info.bvid,
-                    ))
-                    val cid = d.info.pages.firstOrNull()?.cid ?: ""
-                    okMsg = if (cid.isNotEmpty()) {
-                        val extra = Downloader.downloadExtras(context, d.info, cid, context.cacheDir, cover = extraCover, danmaku = extraDanmaku, subtitle = extraSubtitle) { p -> downloadStatus = p }
-                        "✅ 视频: " + savedTo + "；附赠: " + extra
-                    } else "✅ 已保存 " + savedTo
-                    downloadStatus = okMsg!!
-                } catch (e: Exception) { downloadStatus = if (DownloadControl.cancelled) "⏹ 已停止" else "❌ " + (e.message ?: e.toString()) }
-            }
+                    }
+                )
+                downloadStatus = "保存到 BBDroid/视频"
+                DownloadSession.updateTask("single", status = "保存中")
+                val name = sanitizeFilename(d.info.title) + ".mp4"
+                val stored = withContext(Dispatchers.IO) { Storage.saveVideo(context, merged, name) }
+                val savedTo = stored.display
+                val size = withContext(Dispatchers.IO) { merged.length().also { merged.delete() } }
+                openUri = stored.uri; openName = name
+                History.add(context, History.Item(
+                    title = d.info.title, cover = d.info.pic, quality = video.dfn,
+                    size = size, path = savedTo, time = System.currentTimeMillis(),
+                    uri = stored.uri?.toString() ?: "", bvid = d.info.bvid,
+                ))
+                val cid = d.info.pages.firstOrNull()?.cid ?: ""
+                okMsg = if (cid.isNotEmpty()) {
+                    val extra = Downloader.downloadExtras(context, d.info, cid, context.cacheDir, cover = extraCover, danmaku = extraDanmaku, subtitle = extraSubtitle) { p -> downloadStatus = p }
+                    "✅ 视频: " + savedTo + "；附赠: " + extra
+                } else "✅ 已保存 " + savedTo
+                downloadStatus = okMsg!!
+            } catch (e: Exception) { downloadStatus = if (DownloadControl.cancelled) "⏹ 已停止" else "❌ " + (e.message ?: e.toString()) }
             DownloadSession.clearTasks()
             if (okMsg != null) {
                 dialogMsg = okMsg!!; dialogUri = openUri; dialogName = openName
@@ -243,31 +240,30 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
                 val dao = BbdroidDatabase.get(context).queueDao()
                 dao.clear()
                 dao.insertAll(pages.map { QueueEntity(title = d.info.title + " P" + it.index, aid = it.aid, cid = it.cid, bvid = d.info.bvid, quality = "最高清", status = "PENDING") })
-                withContext(Dispatchers.IO) {
-                    for ((idx, page) in pages.withIndex()) {
-                        val childKey = "batch-" + idx
-                        DownloadSession.upsertTask(DownloadTask(key = childKey, title = page.title, progress = 0f, status = "等待", parentKey = "batch"))
-                        batchStatus = "[" + page.index + "/" + pages.size + "] " + page.title
-                        val (vs, as_) = BiliApi.fetchTracks(d.info.aid, page.cid)
-                        val v = vs.firstOrNull() ?: continue; val a = as_.firstOrNull() ?: continue
-                        DownloadSession.updateTask(childKey, progress = 0f, status = "下载中")
-                        val m = Downloader.downloadAndMerge(v, a, context.cacheDir,
-                            onProgress = { p -> batchStatus = "[" + page.index + "/" + pages.size + "] " + p },
-                            onBytes = { dl, total ->
-                                if (total > 0) {
-                                    DownloadSession.updateTask(childKey, progress = dl.toFloat() / total.toFloat(), status = "下载中")
-                                    DownloadSession.updateTask("batch", progress = (done + dl.toFloat() / total.toFloat()) / pages.size)
-                                } else {
-                                    DownloadSession.updateTask(childKey, progress = -1f, status = "合并中")
-                                }
-                            })
-                        val name = sanitizeFilename(d.info.title) + "_P" + page.index + ".mp4"
-                        DownloadSession.updateTask(childKey, progress = 1f, status = "保存中")
-                        val stored = Storage.saveVideo(context, m, name); val size = m.length(); m.delete()
-                        History.add(context, History.Item(title = d.info.title + " P" + page.index, cover = d.info.pic, quality = v.dfn, size = size, path = stored.display, time = System.currentTimeMillis(), uri = stored.uri?.toString() ?: "", bvid = d.info.bvid))
-                        done++
-                        DownloadSession.updateTask("batch", progress = done.toFloat() / pages.size, status = done.toString() + "/" + pages.size)
-                    }
+                for ((idx, page) in pages.withIndex()) {
+                    val childKey = "batch-" + idx
+                    DownloadSession.upsertTask(DownloadTask(key = childKey, title = page.title, progress = 0f, status = "等待", parentKey = "batch"))
+                    batchStatus = "[" + page.index + "/" + pages.size + "] " + page.title
+                    val (vs, as_) = withContext(Dispatchers.IO) { BiliApi.fetchTracks(d.info.aid, page.cid) }
+                    val v = vs.firstOrNull() ?: continue; val a = as_.firstOrNull() ?: continue
+                    DownloadSession.updateTask(childKey, progress = 0f, status = "下载中")
+                    val m = Downloader.downloadAndMerge(v, a, context.cacheDir,
+                        onProgress = { p -> batchStatus = "[" + page.index + "/" + pages.size + "] " + p },
+                        onBytes = { dl, total ->
+                            if (total > 0) {
+                                DownloadSession.updateTask(childKey, progress = dl.toFloat() / total.toFloat(), status = "下载中")
+                                DownloadSession.updateTask("batch", progress = (done + dl.toFloat() / total.toFloat()) / pages.size)
+                            } else {
+                                DownloadSession.updateTask(childKey, progress = -1f, status = "合并中")
+                            }
+                        })
+                    val name = sanitizeFilename(d.info.title) + "_P" + page.index + ".mp4"
+                    DownloadSession.updateTask(childKey, progress = 1f, status = "保存中")
+                    val stored = withContext(Dispatchers.IO) { Storage.saveVideo(context, m, name) }
+                    val size = withContext(Dispatchers.IO) { m.length().also { m.delete() } }
+                    History.add(context, History.Item(title = d.info.title + " P" + page.index, cover = d.info.pic, quality = v.dfn, size = size, path = stored.display, time = System.currentTimeMillis(), uri = stored.uri?.toString() ?: "", bvid = d.info.bvid))
+                    done++
+                    DownloadSession.updateTask("batch", progress = done.toFloat() / pages.size, status = done.toString() + "/" + pages.size)
                 }
                 DownloadSession.clearTasks()
                 BbdroidDatabase.get(context).queueDao().clear()
@@ -294,35 +290,34 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
                 val dao = BbdroidDatabase.get(context).queueDao()
                 dao.clear()
                 dao.insertAll(items.map { QueueEntity(title = it.title, aid = it.aid, cid = it.cid, bvid = "", quality = "最高清", status = "PENDING") })
-                withContext(Dispatchers.IO) {
-                    for ((idx, item) in items.withIndex()) {
-                        val childKey = "collection-" + idx
-                        DownloadSession.upsertTask(DownloadTask(key = childKey, title = item.title, progress = 0f, status = "等待", parentKey = "collection"))
-                        val n = done + 1
-                        collectionStatus = "[" + n + "/" + items.size + "] " + item.title
-                        var cid = item.cid
-                        if (cid.isEmpty()) cid = BiliApi.getCid(item.aid)
-                        if (cid == "0") { collectionStatus = "跳过 " + item.title; continue }
-                        val (vs, as_) = BiliApi.fetchTracks(item.aid, cid)
-                        val v = vs.firstOrNull() ?: continue; val a = as_.firstOrNull() ?: continue
-                        DownloadSession.updateTask(childKey, progress = 0f, status = "下载中")
-                        val m = Downloader.downloadAndMerge(v, a, context.cacheDir,
-                            onProgress = { p -> collectionStatus = "[" + n + "/" + items.size + "] " + p },
-                            onBytes = { dl, total ->
-                                if (total > 0) {
-                                    DownloadSession.updateTask(childKey, progress = dl.toFloat() / total.toFloat(), status = "下载中")
-                                    DownloadSession.updateTask("collection", progress = (done + dl.toFloat() / total.toFloat()) / items.size)
-                                } else {
-                                    DownloadSession.updateTask(childKey, progress = -1f, status = "合并中")
-                                }
-                            })
-                        val name = sanitizeFilename(item.title) + ".mp4"
-                        DownloadSession.updateTask(childKey, progress = 1f, status = "保存中")
-                        val stored = Storage.saveVideo(context, m, name); val size = m.length(); m.delete()
-                        History.add(context, History.Item(title = item.title, cover = "", quality = v.dfn, size = size, path = stored.display, time = System.currentTimeMillis(), uri = stored.uri?.toString() ?: "", bvid = ""))
-                        done++
-                        DownloadSession.updateTask("collection", progress = done.toFloat() / items.size, status = done.toString() + "/" + items.size)
-                    }
+                for ((idx, item) in items.withIndex()) {
+                    val childKey = "collection-" + idx
+                    DownloadSession.upsertTask(DownloadTask(key = childKey, title = item.title, progress = 0f, status = "等待", parentKey = "collection"))
+                    val n = done + 1
+                    collectionStatus = "[" + n + "/" + items.size + "] " + item.title
+                    var cid = item.cid
+                    if (cid.isEmpty()) cid = withContext(Dispatchers.IO) { BiliApi.getCid(item.aid) }
+                    if (cid == "0") { collectionStatus = "跳过 " + item.title; continue }
+                    val (vs, as_) = withContext(Dispatchers.IO) { BiliApi.fetchTracks(item.aid, cid) }
+                    val v = vs.firstOrNull() ?: continue; val a = as_.firstOrNull() ?: continue
+                    DownloadSession.updateTask(childKey, progress = 0f, status = "下载中")
+                    val m = Downloader.downloadAndMerge(v, a, context.cacheDir,
+                        onProgress = { p -> collectionStatus = "[" + n + "/" + items.size + "] " + p },
+                        onBytes = { dl, total ->
+                            if (total > 0) {
+                                DownloadSession.updateTask(childKey, progress = dl.toFloat() / total.toFloat(), status = "下载中")
+                                DownloadSession.updateTask("collection", progress = (done + dl.toFloat() / total.toFloat()) / items.size)
+                            } else {
+                                DownloadSession.updateTask(childKey, progress = -1f, status = "合并中")
+                            }
+                        })
+                    val name = sanitizeFilename(item.title) + ".mp4"
+                    DownloadSession.updateTask(childKey, progress = 1f, status = "保存中")
+                    val stored = withContext(Dispatchers.IO) { Storage.saveVideo(context, m, name) }
+                    val size = withContext(Dispatchers.IO) { m.length().also { m.delete() } }
+                    History.add(context, History.Item(title = item.title, cover = "", quality = v.dfn, size = size, path = stored.display, time = System.currentTimeMillis(), uri = stored.uri?.toString() ?: "", bvid = ""))
+                    done++
+                    DownloadSession.updateTask("collection", progress = done.toFloat() / items.size, status = done.toString() + "/" + items.size)
                 }
                 DownloadSession.clearTasks()
                 BbdroidDatabase.get(context).queueDao().clear()

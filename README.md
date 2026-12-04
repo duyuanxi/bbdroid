@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <strong>当前发布 v0.5.3</strong> &nbsp; / &nbsp; Android 7.0+ &nbsp; / &nbsp; 64 位 ARM · x86
+  <strong>当前发布 v0.5.4</strong> &nbsp; / &nbsp; Android 7.0+ &nbsp; / &nbsp; 64 位 ARM · x86
 </p>
 
 ![BBDroid v0.5.0 宣传海报：视频下载、音视频转换与在线鼓谱 PDF](https://github.com/user-attachments/assets/178b4810-2a27-4e08-9466-5f5b6870956c)
@@ -81,7 +81,7 @@
 
 ## 界面预览
 
-以下为 **v0.5.0** 的界面素材，采集环境为 Android 14 模拟器；当前发布版为 **v0.5.3**。PDF 预览和排版截图使用自绘合成测试谱面。完整来源见 [素材说明](docs/images/v0.5.0/README.md)。
+以下为 **v0.5.0** 的界面素材，采集于 Android 14 模拟器。PDF 预览和排版截图使用自绘合成测试谱面。完整来源见 [素材说明](docs/images/v0.5.0/README.md)。
 
 **视频下载与文件处理**
 
@@ -105,7 +105,7 @@
 
 ### 1. 安装应用
 
-前往 [最新 Release](https://github.com/duyuanxi/bbdroid/releases/latest)，下载 `app-release.apk`。当前发布版本为 **v0.5.3**，支持 Android 7.0（API 24）及以上的 **64 位**设备：`arm64-v8a` / `x86_64`。
+前往 [最新 Release](https://github.com/duyuanxi/bbdroid/releases/latest)，下载 `app-release.apk`。支持 Android 7.0（API 24）及以上的 **64 位**设备（`arm64-v8a` / `x86_64`）。
 
 ### 2. 选择你要完成的事
 

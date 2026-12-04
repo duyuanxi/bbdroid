@@ -9,6 +9,9 @@ import com.bbdroid.app.bilibili.VideoTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -26,20 +29,22 @@ object Downloader {
         val a = File(outputDir, "$id-audio.m4s")
         val out = File(outputDir, "$id-merged.mp4")
         try {
-            onProgress("下载视频流 (${video.dfn} ${video.resolution})…")
+            withContext(Dispatchers.Main) { onProgress("下载视频流 (${video.dfn} ${video.resolution})…") }
             var vidTotal = -1L
-            downloadStream(video.urls.ifEmpty { listOf(video.baseUrl) }, v) { d, t ->
+            downloadStreamWithProgress(video.urls.ifEmpty { listOf(video.baseUrl) }, v) { d, t ->
                 vidTotal = t
                 onBytes?.invoke(d, t)
             }
-            onProgress("下载音频流…")
-            downloadStream(audio.urls.ifEmpty { listOf(audio.baseUrl) }, a) { d, t ->
+            withContext(Dispatchers.Main) { onProgress("下载音频流…") }
+            downloadStreamWithProgress(audio.urls.ifEmpty { listOf(audio.baseUrl) }, a) { d, t ->
                 if (vidTotal > 0 && t > 0) onBytes?.invoke(vidTotal + d, vidTotal + t)
                 else onBytes?.invoke(d, t)
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            onProgress("合并音视频…")
-            onBytes?.invoke(-1L, -1L)
+            withContext(Dispatchers.Main) {
+                onProgress("合并音视频…")
+                onBytes?.invoke(-1L, -1L)
+            }
             val result = FFmpegEngine.run(listOf("-hide_banner", "-y", "-i", v.absolutePath, "-i", a.absolutePath,
                 "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", out.absolutePath))
             check(result.success && out.length() > 0) { "合并失败：${result.output.takeLast(1200)}" }
@@ -51,6 +56,22 @@ object Downloader {
             v.delete()
             a.delete()
         }
+    }
+
+    // 只保留最新进度，避免并行分片从后台线程修改界面状态。
+    private suspend fun downloadStreamWithProgress(
+        urls: List<String>, dest: File, onBytes: (Long, Long) -> Unit,
+    ) = coroutineScope {
+        val updates = Channel<Pair<Long, Long>>(Channel.CONFLATED)
+        val consumer = launch(Dispatchers.Main) {
+            for ((downloaded, total) in updates) onBytes(downloaded, total)
+        }
+        try {
+            downloadStream(urls, dest) { downloaded, total -> updates.trySend(downloaded to total) }
+        } finally {
+            updates.close()
+        }
+        consumer.join()
     }
 
     // 用并行分段下载音视频流，若文件无效（CDN 返回错误页或数据损坏）则回退到可靠的单连接重下
@@ -98,7 +119,7 @@ object Downloader {
         val msgs = mutableListOf<String>()
         // 封面
         if (cover && info.pic.isNotEmpty()) {
-            onProgress("下载封面...")
+            withContext(Dispatchers.Main) { onProgress("下载封面...") }
             try {
                 val f = File(outputDir, "cover.jpg")
                 BiliApi.downloadFile(info.pic, f)
@@ -109,7 +130,7 @@ object Downloader {
         }
         // 弹幕
         if (danmaku) {
-            onProgress("下载弹幕...")
+            withContext(Dispatchers.Main) { onProgress("下载弹幕...") }
             try {
                 val dm = File(outputDir, "danmaku.xml")
                 BiliApi.downloadDanmaku(cid, dm)
@@ -120,7 +141,7 @@ object Downloader {
         }
         // 字幕
         if (subtitle) {
-            onProgress("下载字幕...")
+            withContext(Dispatchers.Main) { onProgress("下载字幕...") }
             try {
                 val subs = BiliApi.fetchSubtitles(info.aid, cid)
                 for ((lan, u) in subs) {
