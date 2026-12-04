@@ -163,8 +163,9 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
     val doDownload: () -> Unit = download@ {
         if (downloading || batchRunning || collectionRunning || DownloadSession.stoppingState.value) return@download
         DownloadControl.reset()
+        paused = false
         downloadJob = DownloadSession.scope.launch {
-            downloading = true; downloadStatus = ""; progressPct = -1f; progressInfo = ""; openUri = null; openName = ""
+            downloading = true; downloadStatus = "准备下载…"; progressPct = -1f; progressInfo = ""; openUri = null; openName = ""
             val d = parsed
             if (d == null) { downloadStatus = "❌ 请先解析视频"; downloading = false; return@launch }
             val video = d.videos.getOrNull(selectedVideoIdx) ?: d.videos.firstOrNull()
@@ -174,28 +175,41 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
             DownloadSession.upsertTask(DownloadTask(key = "single", title = d.info.title, quality = video.dfn, progress = 0f, status = "下载中"))
             var okMsg: String? = null
             try {
-                val tracker = SpeedTracker()
+                var tracker = SpeedTracker()
+                fun showStage(status: String, progress: Float = -1f) {
+                    downloadStatus = status
+                    progressPct = progress
+                    progressInfo = ""
+                    DownloadSession.updateTask("single", progress = progress, status = status)
+                }
                 val merged = Downloader.downloadAndMerge(
                     video, audio, context.cacheDir,
-                    onProgress = { p -> downloadStatus = p },
+                    onProgress = { status ->
+                        tracker = SpeedTracker()
+                        showStage(status)
+                    },
                     onBytes = { dl, total ->
                         if (total > 0) {
-                            progressPct = dl.toFloat() / total.toFloat()
-                            DownloadSession.updateTask("single", progress = dl.toFloat() / total.toFloat(), status = "下载中")
+                            progressPct = (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            DownloadSession.updateTask("single", progress = progressPct)
                             val now = System.currentTimeMillis()
                             val speed = tracker.update(now, dl)
-                            if (speed > 0) {
+                            progressInfo = (progressPct * 100).toInt().toString() + "%"
+                            if (speed > 0 && dl < total) {
                                 val remain = (total - dl) / speed
-                                progressInfo = (progressPct * 100).toInt().toString() + "% · " + fmtSpeed(speed) + " · 剩余 " + fmtEta(remain)
+                                progressInfo += " · " + fmtSpeed(speed) + " · 剩余 " + fmtEta(remain)
                             }
                         } else {
                             progressPct = -1f; progressInfo = ""
-                            DownloadSession.updateTask("single", progress = -1f, status = "合并中")
+                            DownloadSession.updateTask("single", progress = -1f)
                         }
-                    }
+                    },
+                    onMergeProgress = { progress ->
+                        showStage("合并音视频…", progress)
+                        if (progress >= 0f) progressInfo = "${(progress * 100).toInt()}%"
+                    },
                 )
-                downloadStatus = "保存到 BBDroid/视频"
-                DownloadSession.updateTask("single", status = "保存中")
+                showStage("保存视频…")
                 val name = sanitizeFilename(d.info.title) + ".mp4"
                 val stored = withContext(Dispatchers.IO) { Storage.saveVideo(context, merged, name) }
                 val savedTo = stored.display
@@ -208,7 +222,7 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
                 ))
                 val cid = d.info.pages.firstOrNull()?.cid ?: ""
                 okMsg = if (cid.isNotEmpty()) {
-                    val extra = Downloader.downloadExtras(context, d.info, cid, context.cacheDir, cover = extraCover, danmaku = extraDanmaku, subtitle = extraSubtitle) { p -> downloadStatus = p }
+                    val extra = Downloader.downloadExtras(context, d.info, cid, context.cacheDir, cover = extraCover, danmaku = extraDanmaku, subtitle = extraSubtitle) { showStage(it) }
                     "✅ 视频: " + savedTo + "；附赠: " + extra
                 } else "✅ 已保存 " + savedTo
                 downloadStatus = okMsg!!
@@ -248,21 +262,18 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
                     val v = vs.firstOrNull() ?: continue; val a = as_.firstOrNull() ?: continue
                     DownloadSession.updateTask(childKey, progress = 0f, status = "下载中")
                     val m = Downloader.downloadAndMerge(v, a, context.cacheDir,
-                        onProgress = { p -> batchStatus = "[" + page.index + "/" + pages.size + "] " + p },
+                        onProgress = { status -> DownloadSession.updateTask(childKey, progress = -1f, status = status) },
                         onBytes = { dl, total ->
-                            if (total > 0) {
-                                DownloadSession.updateTask(childKey, progress = dl.toFloat() / total.toFloat(), status = "下载中")
-                                DownloadSession.updateTask("batch", progress = (done + dl.toFloat() / total.toFloat()) / pages.size)
-                            } else {
-                                DownloadSession.updateTask(childKey, progress = -1f, status = "合并中")
-                            }
-                        })
+                            DownloadSession.updateTask(childKey, progress = if (total > 0) (dl.toFloat() / total).coerceIn(0f, 1f) else -1f)
+                        },
+                        onMergeProgress = { DownloadSession.updateTask(childKey, progress = it, status = "合并音视频…") })
                     val name = sanitizeFilename(d.info.title) + "_P" + page.index + ".mp4"
-                    DownloadSession.updateTask(childKey, progress = 1f, status = "保存中")
+                    DownloadSession.updateTask(childKey, progress = -1f, status = "保存视频…")
                     val stored = withContext(Dispatchers.IO) { Storage.saveVideo(context, m, name) }
                     val size = withContext(Dispatchers.IO) { m.length().also { m.delete() } }
                     History.add(context, History.Item(title = d.info.title + " P" + page.index, cover = d.info.pic, quality = v.dfn, size = size, path = stored.display, time = System.currentTimeMillis(), uri = stored.uri?.toString() ?: "", bvid = d.info.bvid))
                     done++
+                    DownloadSession.updateTask(childKey, progress = 1f, status = "已完成")
                     DownloadSession.updateTask("batch", progress = done.toFloat() / pages.size, status = done.toString() + "/" + pages.size)
                 }
                 DownloadSession.clearTasks()
@@ -302,21 +313,18 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
                     val v = vs.firstOrNull() ?: continue; val a = as_.firstOrNull() ?: continue
                     DownloadSession.updateTask(childKey, progress = 0f, status = "下载中")
                     val m = Downloader.downloadAndMerge(v, a, context.cacheDir,
-                        onProgress = { p -> collectionStatus = "[" + n + "/" + items.size + "] " + p },
+                        onProgress = { status -> DownloadSession.updateTask(childKey, progress = -1f, status = status) },
                         onBytes = { dl, total ->
-                            if (total > 0) {
-                                DownloadSession.updateTask(childKey, progress = dl.toFloat() / total.toFloat(), status = "下载中")
-                                DownloadSession.updateTask("collection", progress = (done + dl.toFloat() / total.toFloat()) / items.size)
-                            } else {
-                                DownloadSession.updateTask(childKey, progress = -1f, status = "合并中")
-                            }
-                        })
+                            DownloadSession.updateTask(childKey, progress = if (total > 0) (dl.toFloat() / total).coerceIn(0f, 1f) else -1f)
+                        },
+                        onMergeProgress = { DownloadSession.updateTask(childKey, progress = it, status = "合并音视频…") })
                     val name = sanitizeFilename(item.title) + ".mp4"
-                    DownloadSession.updateTask(childKey, progress = 1f, status = "保存中")
+                    DownloadSession.updateTask(childKey, progress = -1f, status = "保存视频…")
                     val stored = withContext(Dispatchers.IO) { Storage.saveVideo(context, m, name) }
                     val size = withContext(Dispatchers.IO) { m.length().also { m.delete() } }
                     History.add(context, History.Item(title = item.title, cover = "", quality = v.dfn, size = size, path = stored.display, time = System.currentTimeMillis(), uri = stored.uri?.toString() ?: "", bvid = ""))
                     done++
+                    DownloadSession.updateTask(childKey, progress = 1f, status = "已完成")
                     DownloadSession.updateTask("collection", progress = done.toFloat() / items.size, status = done.toString() + "/" + items.size)
                 }
                 DownloadSession.clearTasks()
@@ -454,7 +462,7 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
                         enabled = !downloading && !batchRunning && !collectionRunning && !biliRunning && d.audios.isNotEmpty(),
                         onClick = { if (Build.VERSION.SDK_INT < 29) permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else doDownload() },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (downloading) "下载中…" else "下载并合并") }
+                    ) { Text(if (downloading) downloadStatus else "下载并合并") }
                     OutlinedButton(
                         enabled = !batchRunning && !collectionRunning && !downloading,
                         onClick = {
@@ -480,7 +488,7 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
                         enabled = !collectionRunning && !downloading,
                         onClick = { doCollectionDownload() },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (collectionRunning) "合集下载中…" else "下载整个合集") }
+                    ) { Text(if (collectionRunning) "处理合集…" else "下载整个合集") }
                     if (collectionStatus.isNotEmpty()) Text(collectionStatus, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -491,8 +499,10 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
             InProgressCard(
                 title = d?.info?.title ?: "下载中",
                 pct = progressPct,
+                status = downloadStatus,
                 info = progressInfo,
                 paused = paused,
+                canPause = downloadStatus.startsWith("下载视频流") || downloadStatus.startsWith("下载音频流"),
                 onTogglePause = {
                     paused = !paused
                     if (paused) DownloadControl.pause() else DownloadControl.resume()
@@ -504,6 +514,13 @@ fun DownloadTab(context: Context, modifier: Modifier = Modifier) {
         // 批量任务卡
         if (batchRunning || collectionRunning) {
             BatchTaskCard(tasks = DownloadSession.tasks, status = if (batchRunning) batchStatus else collectionStatus, onStop = { showStopConfirm = true })
+        }
+
+        if (!downloading && !batchRunning && !collectionRunning) {
+            listOf(downloadStatus, batchStatus, collectionStatus)
+                .filter { it.startsWith("❌") || it.startsWith("⏹") }
+                .distinct()
+                .forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
 
         // 打开视频 / 导入转码
@@ -597,16 +614,17 @@ private fun ExtraCheck(label: String, checked: Boolean, onToggle: (Boolean) -> U
 }
 
 @Composable
-private fun InProgressCard(title: String, pct: Float, info: String, paused: Boolean, onTogglePause: () -> Unit, onStop: () -> Unit) {
+private fun InProgressCard(title: String, pct: Float, status: String, info: String, paused: Boolean, canPause: Boolean, onTogglePause: () -> Unit, onStop: () -> Unit) {
     AppCard(modifier = Modifier.fillMaxWidth().then(glassPanel())) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                IconButton(onClick = onTogglePause) {
+                if (canPause) IconButton(onClick = onTogglePause) {
                     Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = if (paused) "继续" else "暂停")
                 }
                 TextButton(onClick = onStop) { Text("停止", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
+            if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
             if (pct >= 0f) {
                 LinearProgressIndicator(progress = { pct.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = AccentBlue)
                 if (info.isNotEmpty()) Text(info, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -656,7 +674,7 @@ private fun ChildTaskRow(task: DownloadTask) {
             }
         }
         Text(
-            if (task.progress >= 0f) (task.progress * 100).toInt().toString() + "%" else task.status,
+            if (task.progress >= 0f) "${task.status} ${(task.progress * 100).toInt()}%" else task.status,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

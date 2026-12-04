@@ -18,17 +18,24 @@ object FFmpegEngine {
         catch (e: LinkageError) { Result(false, command, "FFmpeg 原生引擎不可用：${e.message}", 0) }
     }
 
-    suspend fun run(arguments: List<String>): Result = withContext(Dispatchers.IO) {
+    suspend fun run(arguments: List<String>, onOutputTimeMs: ((Double) -> Unit)? = null): Result = withContext(Dispatchers.IO) {
         val start = SystemClock.elapsedRealtime()
         val command = arguments.joinToString(" ")
         try {
             suspendCancellableCoroutine { continuation ->
                 val sessionId = AtomicLong(-1)
                 continuation.invokeOnCancellation { sessionId.get().takeIf { it >= 0 }?.let(FFmpegKit::cancel) }
-                val session = FFmpegKit.executeWithArgumentsAsync(arguments.toTypedArray()) { completed ->
+                val complete = com.arthenica.ffmpegkit.FFmpegSessionCompleteCallback { completed ->
                     val result = Result(ReturnCode.isSuccess(completed.returnCode), command,
                         completed.allLogsAsString.orEmpty(), SystemClock.elapsedRealtime() - start)
                     if (continuation.isActive) continuation.resume(result)
+                }
+                val session = if (onOutputTimeMs == null) {
+                    FFmpegKit.executeWithArgumentsAsync(arguments.toTypedArray(), complete)
+                } else {
+                    FFmpegKit.executeWithArgumentsAsync(arguments.toTypedArray(), complete, null) {
+                        onOutputTimeMs(it.time)
+                    }
                 }
                 sessionId.set(session.sessionId)
                 if (!continuation.isActive) FFmpegKit.cancel(session.sessionId)

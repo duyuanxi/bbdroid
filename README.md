@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <strong>当前发布 v0.5.4</strong> &nbsp; / &nbsp; Android 7.0+ &nbsp; / &nbsp; 64 位 ARM · x86
+  <strong>当前发布 v0.5.5</strong> &nbsp; / &nbsp; Android 7.0+ &nbsp; / &nbsp; 64 位 ARM · x86
 </p>
 
 ![BBDroid v0.5.0 宣传海报：视频下载、音视频转换与在线鼓谱 PDF](https://github.com/user-attachments/assets/178b4810-2a27-4e08-9466-5f5b6870956c)

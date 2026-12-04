@@ -1,6 +1,8 @@
 package com.bbdroid.app
 
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import com.bbdroid.app.bilibili.AudioTrack
 import com.bbdroid.app.bilibili.BiliApi
 import com.bbdroid.app.bilibili.DownloadControl
@@ -23,6 +25,7 @@ object Downloader {
         outputDir: File,
         onProgress: (String) -> Unit,
         onBytes: ((Long, Long) -> Unit)? = null,
+        onMergeProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val id = java.util.UUID.randomUUID().toString()
         val v = File(outputDir, "$id-video.m4s")
@@ -30,24 +33,21 @@ object Downloader {
         val out = File(outputDir, "$id-merged.mp4")
         try {
             withContext(Dispatchers.Main) { onProgress("下载视频流 (${video.dfn} ${video.resolution})…") }
-            var vidTotal = -1L
             downloadStreamWithProgress(video.urls.ifEmpty { listOf(video.baseUrl) }, v) { d, t ->
-                vidTotal = t
                 onBytes?.invoke(d, t)
             }
             withContext(Dispatchers.Main) { onProgress("下载音频流…") }
             downloadStreamWithProgress(audio.urls.ifEmpty { listOf(audio.baseUrl) }, a) { d, t ->
-                if (vidTotal > 0 && t > 0) onBytes?.invoke(vidTotal + d, vidTotal + t)
-                else onBytes?.invoke(d, t)
+                onBytes?.invoke(d, t)
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            withContext(Dispatchers.Main) {
-                onProgress("合并音视频…")
-                onBytes?.invoke(-1L, -1L)
-            }
-            val result = FFmpegEngine.run(listOf("-hide_banner", "-y", "-i", v.absolutePath, "-i", a.absolutePath,
-                "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", out.absolutePath))
+            withContext(Dispatchers.Main) { onMergeProgress(-1f) }
+            val durationMs = maxOf(trackDurationMs(v, "video/"), trackDurationMs(a, "audio/"))
+            val arguments = listOf("-hide_banner", "-y", "-i", v.absolutePath, "-i", a.absolutePath,
+                "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", out.absolutePath)
+            val result = mergeWithProgress(arguments, durationMs, onMergeProgress)
             check(result.success && out.length() > 0) { "合并失败：${result.output.takeLast(1200)}" }
+            withContext(Dispatchers.Main) { onMergeProgress(1f) }
             out
         } catch (e: Exception) {
             out.delete()
@@ -57,6 +57,49 @@ object Downloader {
             a.delete()
         }
     }
+
+    private fun trackDurationMs(file: File, mimePrefix: String): Double {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                if (format.getString(MediaFormat.KEY_MIME)?.startsWith(mimePrefix) == true) {
+                    return if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000.0 else 0.0
+                }
+            }
+            0.0
+        } catch (_: Exception) {
+            0.0
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private suspend fun mergeWithProgress(arguments: List<String>, durationMs: Double, onProgress: (Float) -> Unit): FFmpegEngine.Result =
+        coroutineScope {
+            if (durationMs <= 0) return@coroutineScope FFmpegEngine.run(arguments)
+            val updates = Channel<Double>(Channel.CONFLATED)
+            val consumer = launch(Dispatchers.Main) {
+                var progress = 0f
+                onProgress(progress)
+                for (timeMs in updates) {
+                    if (!timeMs.isFinite()) continue
+                    val next = (timeMs / durationMs).toFloat().coerceIn(progress, 0.99f)
+                    if (next > progress) {
+                        progress = next
+                        onProgress(progress)
+                    }
+                }
+            }
+            val result = try {
+                FFmpegEngine.run(arguments) { updates.trySend(it) }
+            } finally {
+                updates.close()
+            }
+            consumer.join()
+            result
+        }
 
     // 只保留最新进度，避免并行分片从后台线程修改界面状态。
     private suspend fun downloadStreamWithProgress(

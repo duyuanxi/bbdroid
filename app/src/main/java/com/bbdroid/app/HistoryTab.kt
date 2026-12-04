@@ -327,7 +327,8 @@ private fun ActiveDownloadCard(task: DownloadTask) {
     AppCard(Modifier.fillMaxWidth().padding(start = if (task.parentKey == null) 0.dp else 16.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(task.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(task.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            val status = if (task.progress >= 0f && !task.isParent) "${task.status} ${(task.progress * 100).toInt()}%" else task.status
+            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             if (task.progress < 0) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
             else androidx.compose.material3.LinearProgressIndicator(progress = { task.progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         }
